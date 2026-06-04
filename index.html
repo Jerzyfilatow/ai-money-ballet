@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Money Ballet</title>
+<script src="https://d3js.org/d3.v7.min.js"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0a0a1a;color:#eee;font-family:-apple-system,system-ui,sans-serif;overflow-x:hidden}
+#stage{width:100%;max-width:1200px;margin:0 auto;display:block}
+#controls{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);display:flex;gap:10px;align-items:center;background:rgba(10,10,26,0.9);padding:8px 16px;border-radius:24px;border:1px solid #222}
+#controls button{background:rgba(255,255,255,0.08);border:1px solid #333;color:#ccc;padding:5px 12px;border-radius:14px;cursor:pointer;font-size:12px}
+#controls button.active{background:rgba(255,127,48,0.25);border-color:#FF7F30;color:#FF7F30}
+#indicator{color:#888;font-size:11px;min-width:50px;text-align:center}
+/* Tooltip */
+.tooltip{position:absolute;background:rgba(20,20,46,0.95);border:1px solid #333;border-radius:6px;padding:8px 12px;font-size:11px;pointer-events:none;opacity:0;transition:opacity .2s;z-index:100}
+.tip-row{display:flex;justify-content:space-between;gap:20px;padding:2px 0}
+.tip-lbl{color:#888}
+.tip-val{font-weight:600}
+</style>
+</head>
+<body>
+<svg id="stage" viewBox="0 0 1200 700"></svg>
+<div id="controls">
+  <button id="btn-play">⏸</button>
+  <button id="btn-reset">⟳</button>
+  <span style="color:#666;font-size:11px">Speed</span>
+  <button id="speed-0-5">0.5x</button>
+  <button id="speed-1" class="active">1x</button>
+  <button id="speed-2">2x</button>
+  <span id="indicator">1/4</span>
+</div>
+<div class="tooltip" id="tooltip"></div>
+<script>
+// ─── DATA ────────────────────────────────────────────────────────────
+const entities = [
+  {id:'spacex',    label:'SpaceX',    group:'company',  val:1770, rev:18.7, cost:0,    risk:'med',  color:'#81C784', ipo:'Jun 12'},
+  {id:'anthropic', label:'Anthropic', group:'company',  val:965,  rev:47,   cost:45,  risk:'high', color:'#4FC3F7', ipo:'Oct'},
+  {id:'openai',    label:'OpenAI',    group:'company',  val:852,  rev:25,   cost:19,  risk:'high', color:'#4FC3F7', ipo:'Sep'},
+  {id:'cursor',    label:'Cursor',    group:'company',  val:55,   rev:3,    cost:0,    risk:'low',  color:'#4FC3F7'},
+  {id:'deepseek',  label:'DeepSeek',  group:'company',  val:1,    rev:0,    cost:0,    risk:'low',  color:'#CE93D8'},
+  {id:'sequoia',   label:'Sequoia',         group:'vc',   val:2,    rev:0,    cost:0,    risk:'med',  color:'#FFC107'},
+  {id:'dragoneer', label:'Dragoneer',       group:'vc',   val:2,    rev:0,    cost:0,    risk:'med',  color:'#FFC107'},
+  {id:'altimeter', label:'Altimeter',       group:'vc',   val:2,    rev:0,    cost:0,    risk:'med',  color:'#FFC107'},
+  {id:'greenoaks', label:'Greenoaks',       group:'vc',   val:2,    rev:0,    cost:0,    risk:'med',  color:'#FFC107'},
+  {id:'alphabet',  label:'Alphabet',  group:'hyper', val:85,   rev:0,    cost:0,    risk:'low',  color:'#EF5350'},
+  {id:'amazon',    label:'Amazon',    group:'hyper', val:55,   rev:0,    cost:0,    risk:'low',  color:'#EF5350'},
+  {id:'nvidia',    label:'Nvidia',    group:'hyper', val:30,   rev:0,    cost:0,    risk:'low',  color:'#EF5350'},
+  {id:'softbank',  label:'SoftBank',  group:'hyper', val:30,   rev:0,    cost:0,    risk:'med',  color:'#EF5350'},
+  {id:'xaicompute',label:'xAI Compute',group:'infra',val:45,   rev:0,    cost:0,    risk:'med',  color:'#9C27B0'},
+  {id:'enterprise',label:'Enterprises',group:'market',val:100, rev:0,    cost:0,    risk:'low',  color:'#4CAF50'},
+];
+
+const eMap = {};
+entities.forEach(e => eMap[e.id] = e);
+
+const flows = [
+  {from:'sequoia',to:'anthropic',amt:65, type:'VC Investment',color:'#FFC107'},
+  {from:'sequoia',to:'openai',amt:122,type:'VC Investment',color:'#FFC107'},
+  {from:'amazon',to:'anthropic',amt:5, type:'Hyperscaler',color:'#4FC3F7'},
+  {from:'amazon',to:'openai',amt:50,  type:'Hyperscaler',color:'#4FC3F7'},
+  {from:'nvidia',to:'openai',amt:30,  type:'Investment',color:'#4FC3F7'},
+  {from:'softbank',to:'openai',amt:30,type:'Investment',color:'#4FC3F7'},
+  {from:'alphabet',to:'enterprise',amt:85,type:'Bond Raise',color:'#EF5350'},
+  {from:'anthropic',to:'xaicompute',amt:45,type:'Compute Cost',color:'#F44336'},
+  {from:'openai',to:'nvidia',amt:19,type:'Compute Cost',color:'#F44336'},
+  {from:'enterprise',to:'anthropic',amt:47,type:'Revenue',color:'#4CAF50'},
+  {from:'enterprise',to:'openai',amt:25,type:'Revenue',color:'#4CAF50'},
+  {from:'enterprise',to:'cursor',amt:3,type:'Revenue',color:'#4CAF50'},
+  {from:'sequoia',to:'cursor',amt:1,type:'Investment',color:'#FFC107'},
+];
+
+const W = 1200, H = 700;
+
+// ─── SETUP SVG ───────────────────────────────────────────────────────
+const svg = d3.select('#stage');
+svg.selectAll('*').remove();
+const g = svg.append('g');
+
+// Background gradient
+const defs = svg.append('defs');
+defs.append('radialGradient').attr('id','bg').attr('cx','50%').attr('cy','40%').attr('r','60%')
+  .selectAll('stop').data([
+    {o:0,c:'#14142e'},{o:0.5,c:'#0a0a1a'},{o:1,c:'#05050d'}
+  ]).join('stop').attr('offset',d=>d.o).attr('stop-color',d=>d.c);
+
+svg.append('rect').attr('width',W).attr('height',H).attr('fill','url(#bg)');
+
+// ─── LAYOUT ──────────────────────────────────────────────────────────
+const CX = 600, CY = 330;
+const positions = {
+  vc:   [{a:-2.1,r:1.0},{a:-1.7,r:0.95},{a:-1.3,r:0.9},{a:-0.9,r:0.85}],
+  company: [{a:0.3,r:0.6},{a:0.9,r:0.55},{a:1.5,r:0.6},{a:2.1,r:0.7},{a:2.7,r:0.75}],
+  hyper:[{a:3.5,r:0.85},{a:4.0,r:0.9},{a:4.5,r:0.95},{a:5.0,r:1.0}],
+  infra:[{a:3.0,r:0.45}],
+  market:[{a:-0.3,r:1.2},{a:4.8,r:1.3}],
+};
+
+const posIndex = {};
+entities.forEach(e => { posIndex[e.id] = 0; });
+
+entities.forEach(e => {
+  const grp = positions[e.group] || [{a:0,r:0.5}];
+  const idx = entities.filter(x=>x.group===e.group).indexOf(e) % grp.length;
+  const p = grp[idx];
+  const ang = p.a + (e.group === 'vc' ? -0.15*idx : 0);
+  const rad = 260 * p.r;
+  e.x = CX + rad * Math.cos(ang);
+  e.y = CY + 200 * p.r * Math.sin(ang);
+  e.r = e.val >= 1000 ? 55 : e.val >= 500 ? 42 : e.val >= 50 ? 28 : e.val >= 10 ? 20 : 14;
+});
+
+// ─── NODES ───────────────────────────────────────────────────────────
+const nodeG = g.selectAll('.node').data(entities).join('g')
+  .attr('class','node')
+  .attr('transform', d=>`translate(${d.x},${d.y})`)
+  .style('cursor','pointer')
+  .on('mouseenter', showTip)
+  .on('mouseleave', hideTip);
+
+nodeG.append('circle')
+  .attr('r', 0)
+  .attr('fill', d=>d3.color(d.color).darker(0.5))
+  .attr('stroke', d=>d.color)
+  .attr('stroke-width', 1.5)
+  .transition().duration(800).delay((d,i)=>i*80)
+  .attr('r', d=>d.r);
+
+// Pulses for companies
+nodeG.filter(d=>d.group==='company').append('circle')
+  .attr('r', 0)
+  .attr('fill','none')
+  .attr('stroke', d=>d.color)
+  .attr('stroke-width', 0.5)
+  .attr('opacity', 0.3)
+  .transition().duration(800).delay((d,i)=>i*80)
+  .attr('r', d=>d.r*1.8);
+
+nodeG.append('text')
+  .attr('y', d=>d.r+14)
+  .attr('text-anchor','middle')
+  .attr('fill','#eee')
+  .attr('font-size','11px')
+  .style('opacity',0)
+  .text(d=>d.label)
+  .transition().duration(500).delay((d,i)=>i*80+600)
+  .style('opacity',1);
+
+nodeG.append('text')
+  .attr('y', d=>d.r+28)
+  .attr('text-anchor','middle')
+  .attr('fill','#888')
+  .attr('font-size','9px')
+  .style('opacity',0)
+  .text(d=>d.val>=1000 ? `$${(d.val/1000).toFixed(1)}T` : `$${d.val}B`)
+  .transition().duration(500).delay((d,i)=>i*80+700)
+  .style('opacity',1);
+
+// ─── FLOW PATHS (static underlay) ────────────────────────────────────
+const fG = g.append('g').attr('class','flows');
+
+flows.forEach(f => {
+  const a = eMap[f.from], b = eMap[f.to];
+  if (!a || !b) return;
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const len = Math.sqrt(dx*dx+dy*dy);
+  const nx = -dy/len, ny = dx/len;
+  const arc = Math.min(len*0.5, 120);
+  const mx = (a.x+b.x)/2 + nx*arc, my = (a.y+b.y)/2 + ny*arc;
+
+  fG.append('path')
+    .attr('d', `M${a.x},${a.y} Q${mx},${my} ${b.x},${b.y}`)
+    .attr('fill','none')
+    .attr('stroke', d3.color(f.color).darker(1))
+    .attr('stroke-width', 0.5)
+    .attr('opacity', 0.06);
+
+  f.pathData = {a,b,mx,my};
+});
+
+// ─── FLOW ANIMATION ──────────────────────────────────────────────────
+function makeFlows(sceneFlows, progress) {
+  // Remove old animated flows
+  fG.selectAll('.anim-flow').remove();
+
+  const active = flows.filter(f => sceneFlows.includes(f.id || f.from+f.to));
+  // Include all flows if sceneFlows is 'all'
+  const act = sceneFlows === 'all' ? flows : active;
+  // If sceneFlows has IDs, use those
+  const activeFlows = sceneFlows === 'all' ? flows :
+    flows.filter(f => sceneFlows.includes(f.from+f.to));
+
+  activeFlows.forEach((f, i) => {
+    const a = eMap[f.from], b = eMap[f.to];
+    if (!a || !b) return;
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const len = Math.sqrt(dx*dx+dy*dy);
+    const nx = -dy/len, ny = dx/len;
+    const arc = Math.min(len*0.5, 120);
+    const mx = (a.x+b.x)/2 + nx*arc, my = (a.y+b.y)/2 + ny*arc;
+
+    const path = `M${a.x},${a.y} Q${mx},${my} ${b.x},${b.y}`;
+
+    // Animated dot
+    const dot = fG.append('circle')
+      .attr('class','anim-flow')
+      .attr('r', Math.min(4, 2 + f.amt/30))
+      .attr('fill', f.color)
+      .attr('opacity', 0);
+
+    // Label
+    const lab = fG.append('text')
+      .attr('class','anim-flow')
+      .attr('text-anchor','middle')
+      .attr('fill', f.color)
+      .attr('font-size', f.amt >= 10 ? '10px' : '8px')
+      .attr('font-weight','600')
+      .attr('opacity', 0)
+      .text(`$${f.amt>=1000?(f.amt/1000).toFixed(1)+'T':f.amt>=1?f.amt+'B':(f.amt*1000)+'M'}`);
+
+    const totalLen = 180; // frames for full traversal
+    const delay = i * (300 / activeFlows.length);
+
+    function tick(elapsed, started) {
+      if (!started) started = Date.now();
+      const t = (Date.now() - started) / (totalLen * 16);
+      const p = Math.min(t, 1);
+
+      const pos = bezier(a.x, a.y, mx, my, b.x, b.y, p);
+      dot.attr('cx', pos.x).attr('cy', pos.y);
+      dot.attr('opacity', p < 0.1 ? p*10 : p > 0.9 ? (1-p)*10 : 0.7);
+
+      // Label follows behind
+      const lp = Math.max(0, p - 0.05);
+      const lpos = bezier(a.x, a.y, mx, my, b.x, b.y, lp);
+      lab.attr('x', lpos.x).attr('y', lpos.y - 10);
+      lab.attr('opacity', p > 0.1 && p < 0.85 ? 0.8 : 0);
+
+      if (p < 1) setTimeout(() => tick(elapsed, started), 30);
+    }
+
+    setTimeout(() => tick(0, null), delay + 500);
+  });
+}
+
+function bezier(x0,y0,x1,y1,x2,y2,t) {
+  const mt = 1-t;
+  return {
+    x: mt*mt*x0 + 2*mt*t*x1 + t*t*x2,
+    y: mt*mt*y0 + 2*mt*t*y1 + t*t*y2
+  };
+}
+
+// ─── SCENES ──────────────────────────────────────────────────────────
+const scenes = [
+  {label:'Funding', flows:['sequoiaanthropic','sequoiaopenai','amazonanthropic','amazonopenai','nvidiaopenai','softbankopenai','sequoiacursor']},
+  {label:'Revenue & Cost', flows:['enterpriseanthropic','enterpriseopenai','enterprisecursor','anthropicxaicompute','openainvidia']},
+  {label:'Full Ecosystem', flows:'all'},
+  {label:'The Gap', flows:'all'},
+];
+
+let curScene = 0, playing = true, speed = 1, sceneTime = 0;
+const sceneDur = 8; // seconds per scene
+let flowTimers = [];
+
+function clearFlows() {
+  fG.selectAll('.anim-flow').remove();
+  flowTimers.forEach(t => clearTimeout(t));
+  flowTimers = [];
+}
+
+function showScene(idx) {
+  curScene = idx;
+  sceneTime = 0;
+  clearFlows();
+  document.getElementById('indicator').textContent = `${idx+1}/${scenes.length}`;
+
+  const scene = scenes[idx];
+
+  if (idx === 3) {
+    // The Gap scene - show revenue vs cost comparison
+    showGapScene();
+  } else {
+    hideGapScene();
+    makeFlows(scene.flows, 0);
+  }
+
+  // Show scene title
+  svg.selectAll('.scene-title').remove();
+  svg.append('text')
+    .attr('class','scene-title')
+    .attr('x', CX).attr('y', 35)
+    .attr('text-anchor','middle')
+    .attr('fill','rgba(255,255,255,0.5)')
+    .attr('font-size','22px')
+    .attr('font-weight','bold')
+    .text(scene.label)
+    .transition().duration(300).style('opacity',1);
+
+  svg.selectAll('.scene-progress').remove();
+  for (let i = 0; i < scenes.length; i++) {
+    const bx = CX - 60 + i*35, by = 52;
+    svg.append('rect')
+      .attr('class','scene-progress')
+      .attr('x', bx).attr('y', by)
+      .attr('width', 25).attr('height', 3)
+      .attr('rx', 1.5)
+      .attr('fill', i === idx ? '#FF7F30' : 'rgba(255,255,255,0.08)');
+  }
+}
+
+let gapActive = false;
+function showGapScene() {
+  if (gapActive) return;
+  gapActive = true;
+
+  const gapX = 40, barW = 180;
+  let gy = 90;
+
+  const items = [
+    {label:'Anthropic Revenue', amt:47, max:50, color:'#4CAF50', y:gy},
+    {label:'Anthropic Compute', amt:45, max:50, color:'#F44336', y:gy+=30},
+    {label:'OpenAI Revenue',   amt:25, max:50, color:'#4CAF50', y:gy+=40},
+    {label:'OpenAI Compute',   amt:19, max:50, color:'#F44336', y:gy+=30},
+  ];
+
+  const gapG = svg.append('g').attr('class','gap-scene');
+
+  items.forEach(item => {
+    gapG.append('text')
+      .attr('x', gapX).attr('y', item.y+12)
+      .attr('fill','#ddd').attr('font-size','10px')
+      .text(item.label);
+
+    const w = (item.amt/item.max)*barW;
+    gapG.append('rect')
+      .attr('x', gapX+140).attr('y', item.y)
+      .attr('width', 0).attr('height', 16).attr('rx', 3)
+      .attr('fill', item.color)
+      .transition().duration(800).attr('width', w);
+
+    gapG.append('text')
+      .attr('x', gapX+145+w).attr('y', item.y+11)
+      .attr('fill', '#999').attr('font-size','8px')
+      .style('opacity',0)
+      .text(`$${item.amt}B`)
+      .transition().duration(500).delay(500).style('opacity',1);
+  });
+
+  gapG.append('text')
+    .attr('x', gapX).attr('y', gy+50)
+    .attr('fill','#FF7F30').attr('font-size','10px').attr('font-weight','bold')
+    .style('opacity',0)
+    .text('▲ Gap: Revenue barely covers compute')
+    .transition().duration(500).delay(1200).style('opacity',1);
+
+  gapG.append('text')
+    .attr('x', gapX).attr('y', gy+65)
+    .attr('fill','#F44336').attr('font-size','9px')
+    .style('opacity',0)
+    .text('OpenAI -122% operating margin')
+    .transition().duration(500).delay(1400).style('opacity',1);
+
+  // Warning labels
+  gapG.append('text')
+    .attr('x', W-250).attr('y', CY-40)
+    .attr('text-anchor','middle').attr('fill','rgba(244,67,54,0.5)')
+    .attr('font-size','12px').attr('font-weight','bold')
+    .style('opacity',0)
+    .text('▲ Unsustainable')
+    .transition().duration(500).delay(2000).style('opacity',1);
+
+  gapG.append('text')
+    .attr('x', W-250).attr('y', CY-25)
+    .attr('text-anchor','middle').attr('fill','rgba(255,255,255,0.3)')
+    .attr('font-size','9px')
+    .style('opacity',0)
+    .text('Compute costs consume nearly all revenue')
+    .transition().duration(500).delay(2200).style('opacity',1);
+}
+
+function hideGapScene() {
+  svg.selectAll('.gap-scene').remove();
+  gapActive = false;
+}
+
+// ─── IPO TICKER ──────────────────────────────────────────────────────
+const tickerG = svg.append('g');
+tickerG.append('rect')
+  .attr('x',0).attr('y',H-30).attr('width',W).attr('height',30)
+  .attr('fill','rgba(0,0,0,0.4)');
+
+tickerG.append('text')
+  .attr('x',15).attr('y',H-12)
+  .attr('fill','#FF7F30').attr('font-size','10px').attr('font-weight','bold')
+  .text('IPO CALENDAR');
+
+const ipoData = [
+  {date:'Jun 12', ev:'SpaceX $SPCX', val:'$1.77T', c:'#81C784'},
+  {date:'Sep 2026', ev:'OpenAI IPO', val:'$852B', c:'#4FC3F7'},
+  {date:'Oct 2026', ev:'Anthropic IPO', val:'$965B', c:'#4FC3F7'},
+];
+
+let tx = 110;
+ipoData.forEach(d => {
+  tickerG.append('text').attr('x',tx).attr('y',H-12).attr('fill','#888').attr('font-size','9px').text(d.date);
+  tickerG.append('text').attr('x',tx+65).attr('y',H-12).attr('fill',d.c).attr('font-size','9px').text(d.ev);
+  tx += 170;
+});
+
+tickerG.append('text')
+  .attr('x',W-15).attr('y',H-12)
+  .attr('text-anchor','end').attr('fill','#FFC107').attr('font-size','9px').attr('font-weight','bold')
+  .text('Total Equity: $135B+');
+
+// ─── TOOLTIP ─────────────────────────────────────────────────────────
+const tip = d3.select('#tooltip');
+
+function showTip(ev, d) {
+  const lines = [
+    [`Valuation`, d.val>=1000?`$${(d.val/1000).toFixed(1)}T`:`$${d.val}B`],
+  ];
+  if (d.rev > 0) lines.push([`Revenue`,`$${d.rev}B`]);
+  if (d.cost > 0) lines.push([`Compute Cost`,`$${d.cost}B`]);
+  if (d.risk) lines.push([`Risk`, d.risk === 'high' ? '🔴 High' : d.risk === 'med' ? '🟡 Medium' : '🟢 Low']);
+  if (d.ipo) lines.push([`IPO Target`, d.ipo]);
+  if (d.rev && d.cost) {
+    const ratio = ((d.rev-d.cost)/d.rev*100).toFixed(0);
+    lines.push([`Margin`, ratio > 0 ? `${ratio}%` : `${ratio}% (negative)`]);
+  }
+
+  tip.html(lines.map(l => `<div class="tip-row"><span class="tip-lbl">${l[0]}</span><span class="tip-val" style="color:${d.color}">${l[1]}</span></div>`).join(''))
+    .style('opacity',1)
+    .style('left',(ev.pageX+15)+'px')
+    .style('top',(ev.pageY-20)+'px');
+}
+
+function hideTip() {
+  tip.style('opacity',0);
+}
+
+// ─── TITLE ───────────────────────────────────────────────────────────
+svg.append('text')
+  .attr('x',CX).attr('y',CY-60)
+  .attr('text-anchor','middle')
+  .attr('fill','rgba(255,127,48,0.7)')
+  .attr('font-size','40px').attr('font-weight','bold')
+  .style('opacity',0)
+  .text('The AI Money Ballet')
+  .transition().duration(1000)
+  .style('opacity',1);
+
+svg.append('text')
+  .attr('x',CX).attr('y',CY-20)
+  .attr('text-anchor','middle')
+  .attr('fill','rgba(255,255,255,0.4)')
+  .attr('font-size','14px')
+  .style('opacity',0)
+  .text('21 entities · 13 capital flows · $3.7T+ in motion')
+  .transition().duration(1000).delay(500)
+  .style('opacity',1);
+
+// Fade title after 3s
+setTimeout(() => {
+  svg.selectAll('text').filter(function() { return d3.select(this).text() === 'The AI Money Ballet' || d3.select(this).text() === '21 entities · 13 capital flows · $3.7T+ in motion'; })
+    .transition().duration(1000).style('opacity',0);
+}, 3000);
+
+// ─── APP CONTROLS ────────────────────────────────────────────────────
+let animFrame;
+let lastTime = Date.now();
+
+function tick() {
+  const now = Date.now();
+  const dt = (now - lastTime) / 1000;
+  lastTime = now;
+
+  if (playing) {
+    sceneTime += dt * speed;
+    if (sceneTime >= sceneDur) {
+      const next = (curScene + 1) % scenes.length;
+      showScene(next);
+    }
+  }
+
+  animFrame = setTimeout(tick, 50);
+}
+
+// ─── START ───────────────────────────────────────────────────────────
+showScene(0);
+lastTime = Date.now();
+tick();
+
+// Controls
+document.getElementById('btn-play').addEventListener('click', ()=>{
+  playing = !playing;
+  document.getElementById('btn-play').textContent = playing ? '⏸' : '▶';
+});
+document.getElementById('btn-reset').addEventListener('click', ()=>{
+  showScene(0); playing = true;
+  document.getElementById('btn-play').textContent = '⏸';
+});
+document.getElementById('speed-0-5').addEventListener('click', ()=>{speed=0.5;updateSpeed()});
+document.getElementById('speed-1').addEventListener('click', ()=>{speed=1;updateSpeed()});
+document.getElementById('speed-2').addEventListener('click', ()=>{speed=2;updateSpeed()});
+function updateSpeed() {
+  document.querySelectorAll('#controls button[id^="speed-"]').forEach(b=>b.classList.remove('active'));
+  document.getElementById(`speed-${speed}`).classList.add('active');
+}
+document.addEventListener('keydown', e=>{
+  if(e.key===' '){e.preventDefault();document.getElementById('btn-play').click()}
+  if(e.key==='ArrowRight'){showScene((curScene+1)%scenes.length)}
+  if(e.key==='ArrowLeft'){showScene((curScene-1+scenes.length)%scenes.length)}
+});
+
+// Spuutr watermark
+svg.append('text')
+  .attr('x',W-10).attr('y',H-5)
+  .attr('text-anchor','end').attr('fill','rgba(255,127,48,0.12)')
+  .attr('font-size','9px').text('spuutr.com');
+</script>
+</body>
+</html>
